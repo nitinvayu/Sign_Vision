@@ -1,6 +1,6 @@
 /**
- * signReader.js — ASL Fingerspelling via landmark geometry
- * Improved classifier with angle-based detection
+ * signReader.js — ASL Fingerspelling
+ * Simplified extension detection — tip above pip = extended
  */
 
 export class SignReader {
@@ -10,12 +10,13 @@ export class SignReader {
         this.holdCount       = 0;
         this.lastAccepted    = '';
         this.lastAcceptTime  = 0;
-        this.lastSignTime    = 0;
         this.builtWord       = '';
         this.fullText        = '';
-        this.HOLD_FRAMES     = 20;   // must hold sign for ~0.33s at 60fps before accepting
-        this.LETTER_COOLDOWN = 2000; // 2s before same letter can repeat
-        this.WORD_GAP_MS     = 3500; // 3.5s no hand = space between words
+        this.HOLD_FRAMES     = 50;
+        this.LETTER_COOLDOWN = 2500;
+        this.WORD_GAP_MS     = 3000;
+        this._lastLandmarkTime = 0;
+        this._noHandWatcher  = null;
 
         this._injectUI();
         this.toggleBtn.disabled = false;
@@ -24,12 +25,16 @@ export class SignReader {
 
     feedLandmarks(landmarks) {
         if (!this.isRunning || !landmarks || landmarks.length < 21) return;
-        const letter = this._classify(landmarks);
-        const now = Date.now();
+        this._lastLandmarkTime = Date.now();
+        var letter = this._classify(landmarks);
+        var now = Date.now();
         if (letter) {
-            this.lastSignTime = now;
-            if (letter === this.currentLetter) { this.holdCount++; }
-            else { this.currentLetter = letter; this.holdCount = 1; }
+            if (letter === this.currentLetter) {
+                this.holdCount++;
+            } else {
+                this.currentLetter = letter;
+                this.holdCount = 1;
+            }
             this._updateCandidate(letter, this.holdCount);
             if (this.holdCount >= this.HOLD_FRAMES &&
                 !(letter === this.lastAccepted && now - this.lastAcceptTime < this.LETTER_COOLDOWN)) {
@@ -40,16 +45,6 @@ export class SignReader {
                 this._renderText();
             }
         } else {
-            if (this.lastSignTime > 0 && now - this.lastSignTime > this.WORD_GAP_MS) {
-                if (this.builtWord.length > 0) {
-                    this.fullText += this.builtWord + ' ';
-                    this.builtWord = '';
-                } else if (this.fullText.length > 0 && !this.fullText.endsWith(' ')) {
-                    this.fullText += ' '; // add space between words even if current word is empty
-                }
-                this.lastSignTime = 0;
-                this._renderText();
-            }
             this.currentLetter = null;
             this.holdCount = 0;
             this._updateCandidate('', 0);
@@ -62,143 +57,106 @@ export class SignReader {
         this.toggleBtn.textContent = this.isRunning ? '✋ Stop Sign Reader' : '✋ Sign → Text';
         this.toggleBtn.style.background = this.isRunning ? '#dc2626' : '#1d4ed8';
         if (!this.isRunning) {
-            this.builtWord=''; this.fullText='';
-            this.currentLetter=null; this.holdCount=0;
+            this.builtWord = '';
+            this.fullText = '';
+            this.currentLetter = null;
+            this.holdCount = 0;
+            this._stopNoHandWatcher();
         } else {
-            this._setStatus('Show ASL letters to the camera slowly');
+            this._setStatus('Hold each sign steady for ~1 second');
+            this._lastLandmarkTime = Date.now();
+            this._startNoHandWatcher();
         }
     }
 
-    // ── Classifier ───────────────────────────────────────────────
+    _startNoHandWatcher() {
+        var self = this;
+        this._noHandWatcher = setInterval(function() {
+            if (!self.isRunning) return;
+            if (self._lastLandmarkTime === 0) return;
+            var gap = Date.now() - self._lastLandmarkTime;
+            if (gap > self.WORD_GAP_MS) {
+                self.currentLetter = null;
+                self.holdCount = 0;
+                self._updateCandidate('', 0);
+                self._lastLandmarkTime = Date.now();
+                if (self.builtWord.length > 0) {
+                    self.fullText += self.builtWord + ' ';
+                    self.builtWord = '';
+                } else if (self.fullText.length > 0 && !self.fullText.endsWith(' ')) {
+                    self.fullText += ' ';
+                }
+                self._renderText();
+                self._setStatus('Space added — show next letter');
+            }
+        }, 300);
+    }
+
+    _stopNoHandWatcher() {
+        if (this._noHandWatcher) clearInterval(this._noHandWatcher);
+        this._noHandWatcher = null;
+    }
+
+    _isExtended(tipIdx, pipIdx, L) {
+        return L[tipIdx].y < L[pipIdx].y;
+    }
+
+    _thumbExtended(L) {
+        return this._dist(L[4], L[9]) > this._dist(L[2], L[9]);
+    }
+
     _classify(L) {
-        // Get per-finger extended status (true = finger is extended/open)
-        const ext = this._getExtended(L);
-        // th=thumb, ix=index, mi=middle, ri=ring, pi=pinky
-        const [th, ix, mi, ri, pi] = ext;
+        var ix = this._isExtended(8,  6,  L);
+        var mi = this._isExtended(12, 10, L);
+        var ri = this._isExtended(16, 14, L);
+        var pi = this._isExtended(20, 18, L);
+        var th = this._thumbExtended(L);
 
-        // Useful distances
-        const thumbIndexTip = this._dist(L[4], L[8]);
-        const thumbMiddleTip = this._dist(L[4], L[12]);
-        const thumbPinkyTip = this._dist(L[4], L[20]);
-        const indexMiddleTip = this._dist(L[8], L[12]);
-        const wristToIndex = this._dist(L[0], L[8]);
+        var d_ti = this._dist(L[4], L[8]);
+        var d_tm = this._dist(L[4], L[12]);
+        var d_im = this._dist(L[8], L[12]);
 
-        // Is thumb touching index tip?
-        const thumbTouchesIndex  = thumbIndexTip  < 0.07;
-        const thumbTouchesMiddle = thumbMiddleTip < 0.07;
-        const thumbTouchesPinky  = thumbPinkyTip  < 0.09;
+        var thumbTouchesIndex  = d_ti < 0.07;
+        var thumbTouchesMiddle = d_tm < 0.08;
+        var indexMiddleClose   = d_im < 0.05;
+        var indexMiddleSpread  = d_im > 0.06;
 
-        // A: fist with thumb to side (thumb extended, all fingers curled)
-        if (!ix && !mi && !ri && !pi && th) return 'A';
-
-        // B: all four fingers up straight, thumb tucked across palm
         if (ix && mi && ri && pi && !th) return 'B';
-
-        // C: curved hand, all fingers half curled (cup shape)
-        if (!ix && !mi && !ri && !pi && !th) {
-            // check tips form a curve — index tip above wrist height
-            if (L[8].y < L[5].y && L[12].y < L[9].y) return 'C';
-        }
-
-        // D: index up, thumb touches middle/ring, others curled
-        if (ix && !mi && !ri && !pi && thumbTouchesMiddle) return 'D';
-
-        // E: all fingers curled, thumb tucked under
-        if (!ix && !mi && !ri && !pi && !th) return 'E';
-
-        // F: index curled touches thumb, other three up
-        if (!ix && mi && ri && pi && thumbTouchesIndex) return 'F';
-
-        // G: index points sideways, thumb parallel (pointing gesture sideways)
-        if (ix && !mi && !ri && !pi && th) {
-            // index pointing horizontally — x difference bigger than y difference
-            if (Math.abs(L[8].x - L[5].x) > Math.abs(L[8].y - L[5].y)) return 'G';
-        }
-
-        // H: index and middle extended horizontally side by side
-        if (ix && mi && !ri && !pi && !th) {
-            if (Math.abs(L[8].x - L[5].x) > Math.abs(L[8].y - L[5].y)) return 'H';
-        }
-
-        // I: only pinky up
-        if (!ix && !mi && !ri && pi && !th) return 'I';
-
-        // K: index and middle up, thumb touches middle
-        if (ix && mi && !ri && !pi && thumbTouchesMiddle) return 'K';
-
-        // L: index up, thumb out (L shape)
-        if (ix && !mi && !ri && !pi && th) {
-            if (Math.abs(L[8].x - L[5].x) < Math.abs(L[8].y - L[5].y)) return 'L';
-        }
-
-        // M: three fingers over thumb (fist-like, thumb under index/middle/ring)
-        if (!ix && !mi && !ri && !pi && !th) return 'M'; // refine below with E
-
-        // N: two fingers over thumb
-        if (!ix && !mi && !ri && !pi && !th) return 'N';
-
-        // O: all fingers curve to meet thumb (round O shape)
-        if (thumbTouchesIndex && !mi && !ri && !pi) return 'O';
-
-        // P: index points down, thumb out
-        if (ix && !mi && !ri && !pi && th) {
-            if (L[8].y > L[5].y) return 'P'; // index pointing downward
-        }
-
-        // R: index and middle crossed/together
-        if (ix && mi && !ri && !pi && !th && indexMiddleTip < 0.04) return 'R';
-
-        // S: fist, thumb over fingers
-        if (!ix && !mi && !ri && !pi && !th) return 'S';
-
-        // U: index and middle up together (not crossed)
-        if (ix && mi && !ri && !pi && !th && indexMiddleTip < 0.06) return 'U';
-
-        // V: index and middle up spread apart (peace/victory)
-        if (ix && mi && !ri && !pi && !th && indexMiddleTip >= 0.06) return 'V';
-
-        // W: index, middle, ring up
         if (ix && mi && ri && !pi && !th) return 'W';
-
-        // X: index hooked/bent
-        if (!ix && !mi && !ri && !pi && !th) return 'X';
-
-        // Y: thumb and pinky out
+        if (ix && mi && !ri && !pi && !th && indexMiddleSpread) return 'V';
+        if (ix && mi && !ri && !pi && !th && indexMiddleClose) return 'U';
+        if (ix && mi && !ri && !pi && !th && d_im < 0.03) return 'R';
+        if (ix && !mi && !ri && !pi && th && !thumbTouchesIndex) {
+            if (L[8].y < L[5].y) return 'L';
+        }
+        if (ix && !mi && !ri && !pi && thumbTouchesMiddle) return 'D';
+        if (ix && mi && !ri && !pi && thumbTouchesMiddle) return 'K';
+        if (!ix && !mi && !ri && pi && !th) return 'I';
         if (!ix && !mi && !ri && pi && th) return 'Y';
+        if (!ix && !mi && !ri && !pi && th && !thumbTouchesIndex) return 'A';
+        if (!ix && !mi && !ri && !pi && thumbTouchesIndex) return 'O';
+        if (!ix && mi && ri && pi && d_ti < 0.09) return 'F';
 
         return null;
     }
 
-    // Returns true if each finger is extended (open), false if curled
-    _getExtended(L) {
-        // Thumb: compare tip x to IP joint x (works for right hand)
-        const thumbExtended = this._dist(L[4], L[0]) > this._dist(L[3], L[0]);
-
-        // Other fingers: tip should be higher (smaller y) than pip joint
-        // and tip further from wrist than mcp
-        const indexExt  = L[8].y  < L[6].y  && this._dist(L[8],  L[0]) > this._dist(L[5],  L[0]);
-        const middleExt = L[12].y < L[10].y && this._dist(L[12], L[0]) > this._dist(L[9],  L[0]);
-        const ringExt   = L[16].y < L[14].y && this._dist(L[16], L[0]) > this._dist(L[13], L[0]);
-        const pinkyExt  = L[20].y < L[18].y && this._dist(L[20], L[0]) > this._dist(L[17], L[0]);
-
-        return [thumbExtended, indexExt, middleExt, ringExt, pinkyExt];
-    }
-
     _dist(a, b) {
-        return Math.sqrt((a.x-b.x)**2 + (a.y-b.y)**2 + (a.z-b.z)**2);
+        var dx = a.x-b.x, dy = a.y-b.y, dz = a.z-b.z;
+        return Math.sqrt(dx*dx + dy*dy + dz*dz);
     }
 
-    // ── UI ───────────────────────────────────────────────────────
     _injectUI() {
+        var self = this;
+
         this.toggleBtn = document.createElement('button');
         this.toggleBtn.textContent = '✋ Sign → Text';
         this.toggleBtn.disabled = true;
-        this.toggleBtn.style.cssText = 'position:fixed;top:10px;right:10px;z-index:9999;padding:10px 18px;background:#1d4ed8;color:white;border:none;border-radius:6px;font-size:14px;font-weight:bold;cursor:pointer;font-family:Arial,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,0.4);';
-        this.toggleBtn.onclick = () => this.toggle();
+        this.toggleBtn.style.cssText = 'position:fixed;bottom:220px;right:10px;z-index:9999;padding:10px 18px;background:#1d4ed8;color:white;border:none;border-radius:6px;font-size:14px;font-weight:bold;cursor:pointer;font-family:Arial,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,0.4);';
+        this.toggleBtn.onclick = function() { self.toggle(); };
         document.body.appendChild(this.toggleBtn);
 
         this.overlay = document.createElement('div');
-        this.overlay.style.cssText = 'display:none;position:fixed;bottom:0;left:0;right:0;height:200px;background:rgba(0,0,0,0.88);border-top:2px solid #1d4ed8;z-index:9998;flex-direction:column;align-items:center;justify-content:space-between;padding:12px 24px;font-family:Arial,sans-serif;box-sizing:border-box;';
+        this.overlay.style.cssText = 'display:none;position:fixed;bottom:0;left:0;right:0;height:210px;background:rgba(0,0,0,0.88);border-top:2px solid #1d4ed8;z-index:9998;flex-direction:column;align-items:center;justify-content:space-between;padding:12px 24px;font-family:Arial,sans-serif;box-sizing:border-box;';
 
         this.statusEl = document.createElement('div');
         this.statusEl.style.cssText = 'color:#aaa;font-size:12px;width:100%;text-align:center;';
@@ -210,13 +168,15 @@ export class SignReader {
         this.textEl.style.cssText = 'width:100%;background:rgba(255,255,255,0.07);border-radius:6px;padding:8px 16px;font-size:20px;color:#fff;min-height:40px;letter-spacing:2px;text-align:center;box-sizing:border-box;';
         this.textEl.textContent = '...';
 
-        const clearBtn = document.createElement('button');
+        var clearBtn = document.createElement('button');
         clearBtn.textContent = '✕ Clear';
         clearBtn.style.cssText = 'position:absolute;top:10px;right:10px;background:transparent;border:1px solid #555;color:#aaa;padding:4px 10px;border-radius:4px;cursor:pointer;font-size:12px;';
-        clearBtn.onclick = () => {
-            this.builtWord=''; this.fullText='';
-            this.currentLetter=null; this.holdCount=0;
-            this._renderText();
+        clearBtn.onclick = function() {
+            self.builtWord = '';
+            self.fullText = '';
+            self.currentLetter = null;
+            self.holdCount = 0;
+            self._renderText();
         };
 
         this.overlay.appendChild(this.statusEl);
@@ -230,11 +190,15 @@ export class SignReader {
 
     _updateCandidate(letter, holdCount) {
         if (!this.candidateEl) return;
-        if (!letter) { this.candidateEl.textContent = ''; return; }
-        const g = Math.round(165 + 90 * Math.min(holdCount / this.HOLD_FRAMES, 1));
-        this.candidateEl.style.color = `rgb(96,${g},250)`;
+        if (!letter) {
+            this.candidateEl.textContent = '';
+            this._setStatus('Waiting for sign...');
+            return;
+        }
+        var g = Math.round(165 + 90 * Math.min(holdCount / this.HOLD_FRAMES, 1));
+        this.candidateEl.style.color = 'rgb(96,' + g + ',250)';
         this.candidateEl.textContent = letter;
-        this._setStatus(`Holding "${letter}" — keep steady...`);
+        this._setStatus('Holding "' + letter + '" — keep steady...');
     }
 
     _renderText() {

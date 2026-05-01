@@ -86,7 +86,7 @@ SpeechManager.prototype._initWorker = function() {
                     const audio = resampleTo16k(new Float32Array(audioData), sampleRate);
                     const result = await transcriber(audio, { sampling_rate: 16000 });
                     const text = (result.text || '').trim();
-                    if (text.length > 0) {
+                    if (text.length > 0 && text !== '[BLANK_AUDIO]' && text !== '[MUSIC]' && text !== '[NOISE]' && !text.startsWith('[')) {
                         self.postMessage({ type: 'transcript', text });
                     }
                 } catch(e) {
@@ -222,7 +222,7 @@ SpeechManager.prototype._flushAudio = function() {
     for (var i = 0; i < merged.length; i++) {
         if (Math.abs(merged[i]) > maxVal) maxVal = Math.abs(merged[i]);
     }
-    if (maxVal < 0.01) return; // silence, skip
+    if (maxVal < 0.03) return; // silence, skip
  
     // Update UI to show processing
     var box = document.getElementById('live-transcript');

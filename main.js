@@ -7,12 +7,12 @@ if (!renderDiv) {
     var game = new Game(renderDiv);
     game.start();
 
-    // Load SignReader dynamically — if it errors, main app keeps running
     import('./signReader.js').then(function(module) {
+        console.log('SignReader module loaded:', module);
         var signReader = new module.SignReader();
         window._signReader = signReader;
-        console.log('SignReader loaded successfully.');
+        console.log('SignReader initialized:', window._signReader);
     }).catch(function(e) {
-        console.warn('SignReader failed to load:', e);
+        console.error('SignReader failed to load - FULL ERROR:', e);
     });
 }
