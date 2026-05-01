@@ -13,9 +13,9 @@ export class SignReader {
         this.lastSignTime    = 0;
         this.builtWord       = '';
         this.fullText        = '';
-        this.HOLD_FRAMES     = 12;
-        this.LETTER_COOLDOWN = 1000;
-        this.WORD_GAP_MS     = 2000;
+        this.HOLD_FRAMES     = 20;   // must hold sign for ~0.33s at 60fps before accepting
+        this.LETTER_COOLDOWN = 2000; // 2s before same letter can repeat
+        this.WORD_GAP_MS     = 3500; // 3.5s no hand = space between words
 
         this._injectUI();
         this.toggleBtn.disabled = false;
@@ -40,9 +40,13 @@ export class SignReader {
                 this._renderText();
             }
         } else {
-            if (this.builtWord.length > 0 && this.lastSignTime > 0 && now - this.lastSignTime > this.WORD_GAP_MS) {
-                this.fullText += this.builtWord + ' ';
-                this.builtWord = '';
+            if (this.lastSignTime > 0 && now - this.lastSignTime > this.WORD_GAP_MS) {
+                if (this.builtWord.length > 0) {
+                    this.fullText += this.builtWord + ' ';
+                    this.builtWord = '';
+                } else if (this.fullText.length > 0 && !this.fullText.endsWith(' ')) {
+                    this.fullText += ' '; // add space between words even if current word is empty
+                }
                 this.lastSignTime = 0;
                 this._renderText();
             }
